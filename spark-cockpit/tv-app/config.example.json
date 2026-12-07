@@ -1,0 +1,7 @@
+{
+  "url": "http://spark-host:8765",
+  "blueZoneUrl": "http://blue-zone-host:8765",
+  "style": "terminal",
+  "display": "largest",
+  "canvas": 2240
+}

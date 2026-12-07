@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""sparkctl: the cockpit of one shared DGX Spark.
+
+Two jobs:
+  1. a resident agent you can talk to about the machine, which changes it only through the queue below;
+  2. a message board: agents post progress, metrics, builds, tests and alerts in one format (cockpit.post/1),
+     and a live wall shows the machine, the queue, every task and the stream of what is happening.
+
+Every heavy job goes through one queue with a hard memory cap; every action records which agent did it and who asked.
+State: $SPARK_COCKPIT_DIR (default /var/tmp/spark-cockpit), shared by every account on the machine.
+
+Queue    submit NAME --mem-gb N --by WHO [--why] [--exclusive] -- CMD | ls | show ID | log ID [-f] | stop | restart | retry | cancel
+         register NAME --pid PID --mem-gb N --by WHO | hold / release --by WHO | config key=value
+Board    post --task T --kind progress --title "..." --by WHO [--progress 3/10:items] [--metric ttft=114:s:lower] | tape [-f]
+Agent    ask "..." --by WHO | chat [-f] | reply MSG_ID "..." --by WHO
+Views    status | sys --watch 3 | jobs --watch 5 | tmux | web (the wall, http://<host>:8765/)
+Services daemon | web | agent | install
+"""
+import argparse, json, os, sys, time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from cockpit import queue as q  # noqa: E402
+
+
+def c_post(a):
+    from cockpit import board
+    agent, by = q.who(a)
+    p = dict(agent=agent, by=by, task=a.task, kind=a.kind, title=a.title, text=a.text, status=a.status, severity=a.severity, job=a.job, eta=a.eta)
+    if a.progress:
+        done, _, rest = a.progress.partition('/')
+        total, _, unit = rest.partition(':')
+        p['progress'] = dict(done=float(done), total=float(total) if total else None, unit=unit)
+    if a.metric:
+        p['metrics'] = []
+        for m in a.metric:
+            name, _, rest = m.partition('=')
+            parts = rest.split(':')
+            mm = dict(name=name, value=float(parts[0]), unit=parts[1] if len(parts) > 1 else '')
+            if len(parts) > 2 and parts[2]:
+                mm['better'] = parts[2]
+            if len(parts) > 3 and parts[3]:
+                mm['ref'] = float(parts[3])
+            p['metrics'].append(mm)
+    if a.link:
+        p['links'] = [dict(label=l.split('=', 1)[0], href=l.split('=', 1)[-1]) for l in a.link]
+    if a.json:
+        p.update(json.loads(a.json))
+    try:
+        post, warn = board.validate({k: v for k, v in p.items() if v is not None})
+    except board.Invalid as e:
+        sys.exit('not posted: ' + str(e))
+    board.append(post)
+    for w in warn:
+        print('warning:', w, file=sys.stderr)
+    print(post['id'])
+
+
+def c_tape(a):
+    from cockpit import board
+    seen = set()
+    while True:
+        for x in board.tape(a.n):
+            key = (x['ts'], x['src'], x['agent'], x['text'][:60])
+            if key not in seen:
+                seen.add(key)
+                print(board.fmt_tape(x), flush=True)
+        if not a.follow:
+            return
+        a.n = 50
+        time.sleep(2)
+
+
+def c_ask(a):
+    from cockpit import board
+    agent, by = q.who(a)
+    m = board.say('human', by, ' '.join(a.text))
+    print(m['id'])
+    if a.wait:
+        t0 = time.time()
+        while time.time() - t0 < a.wait:
+            r = [x for x in board.chat(200) if x.get('reply_to') == m['id']]
+            if r:
+                print(r[0]['text'])
+                for act in r[0].get('actions') or []:
+                    print(f"  [{'done' if act['ok'] else 'not done'}] {act['verb']} {act.get('job') or ''}: {act['result']}")
+                return
+            time.sleep(2)
+        print('(no reply yet; see sparkctl chat)')
+
+
+def c_reply(a):
+    from cockpit import board
+    agent, by = q.who(a)
+    board.say('agent', agent, ' '.join(a.text), reply_to=a.msg)
+
+
+def c_chat(a):
+    from cockpit import board
+    seen = set()
+    while True:
+        for m in board.chat(a.n):
+            if m['id'] not in seen:
+                seen.add(m['id'])
+                print(f"{m['ts'][5:16].replace('T', ' ')}  {m['name']} ({m['role']}): {m['text']}", flush=True)
+                for act in m.get('actions') or []:
+                    print(f"      [{'done' if act['ok'] else 'not done'}] {act['verb']} {act.get('job') or ''}: {act['result']}", flush=True)
+        if not a.follow:
+            return
+        a.n = 50
+        time.sleep(2)
+
+
+def c_web(a):
+    from cockpit import web
+    web.serve(a.host, a.port)
+
+
+def c_agent(a):
+    from cockpit import agent
+    agent.loop(once=a.once, cmd_template=a.cmd)
+
+
+def main():
+    p = argparse.ArgumentParser(prog='sparkctl', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest='c', required=True)
+
+    def ident(s):
+        s.add_argument('--by', help='who asked for this (person, or agent and person)')
+        s.add_argument('--agent', help='who is doing it (default $SPARK_AGENT or the account name)')
+        s.add_argument('--why', help='one line: what it is for')
+        return s
+
+    s = ident(sub.add_parser('submit', help='queue a job'))
+    s.add_argument('name'); s.add_argument('--mem-gb', type=int, required=True, help='hard memory cap; also what the job reserves from the budget')
+    s.add_argument('--exclusive', action='store_true', help='run alone (timing labs)'); s.add_argument('--priority', type=int, default=0)
+    s.add_argument('--cwd', default='.'); s.add_argument('--restart', choices=['no', 'on-failure'], default='no'); s.add_argument('--max-restarts', type=int, default=2)
+    s.add_argument('--stop-file', help='graceful stop: touch this file instead of sending SIGINT'); s.add_argument('--nice', type=int, help='CPU nice and low IO priority')
+    s.set_defaults(f=q.c_submit)
+    s = ident(sub.add_parser('register', help='show a process started outside the queue'))
+    s.add_argument('name'); s.add_argument('--pid', type=int, required=True); s.add_argument('--mem-gb', type=int, required=True)
+    s.add_argument('--exclusive', action='store_true'); s.add_argument('--stop-file'); s.add_argument('--log'); s.set_defaults(f=q.c_register)
+    for n, f, h in (('stop', q.c_stop, 'stop a running job or cancel a queued one'), ('cancel', q.c_stop, 'same as stop'),
+                    ('restart', lambda a: q.c_requeue(a, True), 'stop, then queue again'), ('retry', lambda a: q.c_requeue(a, False), 'queue a finished job again')):
+        s = ident(sub.add_parser(n, help=h)); s.add_argument('id'); s.set_defaults(f=f)
+    for n, h in (('hold', True), ('release', False)):
+        s = ident(sub.add_parser(n, help='stop admitting queued jobs' if h else 'admit again')); s.set_defaults(f=lambda a, h=h: q.c_hold(a, h))
+    s = ident(sub.add_parser('config', help='budget_gb=, foreign_min_gb=, poll_s=, agent_cmd=')); s.add_argument('set', nargs='*'); s.set_defaults(f=q.c_config)
+    s = ident(sub.add_parser('note', help='post a line to the actions feed')); s.add_argument('text', nargs='+'); s.add_argument('--job'); s.set_defaults(f=q.c_note)
+
+    s = ident(sub.add_parser('post', help='post to the board (cockpit.post/1)'))
+    s.add_argument('--task', required=True, help='stable id of the piece of work, e.g. muse/agent-sweep')
+    s.add_argument('--kind', required=True, help='start progress metric result build test artifact alert note done failed')
+    s.add_argument('--title', required=True); s.add_argument('--text'); s.add_argument('--status'); s.add_argument('--severity')
+    s.add_argument('--job'); s.add_argument('--eta'); s.add_argument('--progress', help='DONE/TOTAL:UNIT, e.g. 6/20:items')
+    s.add_argument('--metric', action='append', help='NAME=VALUE:UNIT:higher|lower[:REF], repeatable')
+    s.add_argument('--link', action='append', help='LABEL=URL, repeatable'); s.add_argument('--json', help='extra fields as JSON')
+    s.set_defaults(f=c_post)
+    s = sub.add_parser('tape', help='the stream: posts, queue actions and chat'); s.add_argument('-n', type=int, default=40); s.add_argument('-f', '--follow', action='store_true'); s.set_defaults(f=c_tape)
+    s = ident(sub.add_parser('ask', help='ask the resident agent')); s.add_argument('text', nargs='+'); s.add_argument('--wait', type=int, default=0, help='seconds to wait for the reply')
+    s.set_defaults(f=c_ask)
+    s = ident(sub.add_parser('reply', help='answer a chat message yourself')); s.add_argument('msg'); s.add_argument('text', nargs='+'); s.set_defaults(f=c_reply)
+    s = sub.add_parser('chat', help='the conversation with the resident agent'); s.add_argument('-n', type=int, default=30); s.add_argument('-f', '--follow', action='store_true'); s.set_defaults(f=c_chat)
+
+    s = sub.add_parser('ls', help='jobs'); s.add_argument('--all', action='store_true'); s.add_argument('--wide', action='store_true'); s.add_argument('--json', action='store_true'); s.set_defaults(f=q.c_ls)
+    s = sub.add_parser('jobs', help='queue panel'); s.add_argument('--watch', type=float); s.set_defaults(f=q.c_jobs_watch)
+    s = sub.add_parser('status', help='system, queue and recent actions'); s.add_argument('--json', action='store_true'); s.add_argument('--watch', type=float); s.set_defaults(f=q.c_status)
+    s = sub.add_parser('sys', help='system panel'); s.add_argument('--watch', type=float); s.set_defaults(f=q.c_sys)
+    s = sub.add_parser('show', help='one job and its history'); s.add_argument('id'); s.set_defaults(f=q.c_show)
+    s = sub.add_parser('log', help='a job log (default: newest running)'); s.add_argument('id', nargs='?'); s.add_argument('-f', '--follow', action='store_true'); s.add_argument('-n', type=int, default=60); s.set_defaults(f=q.c_log)
+    s = sub.add_parser('follow', help='follow the newest running job log'); s.set_defaults(f=q.c_follow)
+    s = sub.add_parser('actions', help='queue actions feed'); s.add_argument('-n', type=int, default=30); s.add_argument('-f', '--follow', action='store_true'); s.set_defaults(f=q.c_actions)
+    s = sub.add_parser('tmux', help='open the cockpit tmux session'); s.add_argument('--session', default='cockpit'); s.add_argument('--no-attach', action='store_true'); s.set_defaults(f=q.c_tmux)
+
+    s = sub.add_parser('daemon', help='run the scheduler loop'); s.add_argument('--once', action='store_true'); s.set_defaults(f=q.c_daemon)
+    s = sub.add_parser('web', help='serve the wall'); s.add_argument('--host', default='tailnet', help='tailnet (default), 127.0.0.1, or an address'); s.add_argument('--port', type=int, default=8765); s.set_defaults(f=c_web)
+    s = sub.add_parser('agent', help='run the resident agent loop'); s.add_argument('--once', action='store_true'); s.add_argument('--cmd', help='runner command template ({schema} {out} {cwd}; prompt on stdin)'); s.set_defaults(f=c_agent)
+    s = sub.add_parser('install', help='run daemon, web and agent as systemd --user services'); s.add_argument('--host', default='tailnet'); s.add_argument('--no-agent', action='store_true'); s.set_defaults(f=q.c_install)
+
+    argv = sys.argv[1:]
+    cmd = argv[argv.index('--') + 1:] if '--' in argv else []
+    a = p.parse_args(argv[:argv.index('--')] if '--' in argv else argv)
+    a.cmd = cmd if a.c == 'submit' else getattr(a, 'cmd', None)
+    a.f(a)
+
+
+if __name__ == '__main__':
+    main()

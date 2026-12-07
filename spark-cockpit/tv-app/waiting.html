@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Spark cockpit TV</title>
+<style>html,body{margin:0;height:100%;background:#0b0e10;color:#8a98a1;font:24px/1.5 ui-monospace,Consolas,monospace;cursor:none}
+body{display:flex;align-items:center;justify-content:center;text-align:center}b{color:#e2e8ec}.p{animation:p 1.4s ease-in-out infinite}@keyframes p{50%{opacity:.35}}</style></head>
+<body><div><div class="p" id="waiting">◌ Waiting for the cockpit</div><div id="u"></div><div id="s" style="font-size:16px;margin-top:12px"></div></div>
+<script>
+const q = new URLSearchParams(location.search), page = q.get('url'), base = q.get('base');
+if (q.get('name')) document.getElementById('waiting').textContent = '◌ Waiting for ' + q.get('name');
+const address = document.createElement('b');
+address.textContent = base;
+document.getElementById('u').append(address);
+let tries = 0;
+async function probe() {
+  tries++;
+  try { await fetch(base + '/api/state', { mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(4500) }); location.href = page; }
+  catch (e) { document.getElementById('s').textContent = `attempt ${tries}, retrying every 5 s`; setTimeout(probe, 5000); }
+}
+setTimeout(probe, 5000);
+</script></body></html>

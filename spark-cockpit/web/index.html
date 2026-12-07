@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spark cockpit</title>
+<style>
+/* Colour has one job: status (green normal, amber warning, red critical). Blue means selection, links and the agent. Everything else is neutral. */
+:root {
+  --bg: #0b0e10; --panel: #11171b; --line: #222d33; --ink: #dde4e8; --muted: #84929a; --accent: #7aa7ff;
+  --series: #5d86a0; --pass: #3fb950; --fail: #f2615a; --warn: #e0a630; --run: #7aa7ff; --chip: #182126;
+  --f: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; --r: 3px;
+}
+:root.st-daylight {
+  --bg: #eef1f4; --panel: #ffffff; --line: #d8dee4; --ink: #1c2530; --muted: #5f6c7a; --accent: #1d5fd0;
+  --series: #6b8aa6; --pass: #1a7f45; --fail: #c4302b; --warn: #9a6700; --run: #1d5fd0; --chip: #eef2f7;
+  --f: system-ui, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; --r: 6px;
+}
+:root.st-control {
+  --bg: #060c1b; --panel: #0c1630; --line: #1b2c58; --ink: #dbe8ff; --muted: #7f93bd; --accent: #6fa0ff;
+  --series: #4d78b8; --pass: #3de08a; --fail: #ff5c7a; --warn: #ffc247; --run: #6fa0ff; --chip: #11203f;
+  --f: "Bahnschrift", "Segoe UI", system-ui, "Helvetica Neue", Arial, sans-serif; --r: 6px;
+}
+:root.st-contrast { --bg: #000; --panel: #000; --line: #444; --ink: #fff; --muted: #c4c4c4; --accent: #4da3ff; --series: #9aa7b4; --pass: #2cff6f; --fail: #ff5050; --warn: #ffd000; --run: #4da3ff; --chip: #1a1a1a; --c1: #4da3ff; --c2: #2ee6d6; --c3: #d19bff; --c4: #c8c8c8; }
+:root.st-amber { --bg: #0d0a05; --panel: #15100a; --line: #3a2c14; --ink: #ffd9a0; --muted: #c4a066; --accent: #ffb347; --series: #b8924f; --pass: #8fdc5a; --fail: #ff6b5a; --warn: #ffe066; --run: #ffb347; --chip: #211a0e; --c1: #ffb347; --c2: #8fdc5a; --c3: #e8a0ff; --c4: #c9a86a; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 12px/1.35 var(--f); font-variant-numeric: tabular-nums; }
+a { color: var(--accent); }
+button, input, select { font: inherit; color: var(--ink); background: var(--chip); border: 1px solid var(--line); border-radius: var(--r); padding: 3px 8px; }
+button { cursor: pointer; } button:hover { border-color: var(--accent); }
+.muted { color: var(--muted); } .ok { color: var(--pass); } .bad { color: var(--fail); } .warn { color: var(--warn); } .run { color: var(--accent); }
+.g.ok { color: var(--pass); } .g.warn { color: var(--warn); } .g.bad { color: var(--fail); }
+
+/* one screen: laid out for 1440 x 760 and scaled to the window; rows that do not fit are hidden and counted */
+html, body { height: 100vh; overflow: hidden; }
+body { display: flex; flex-direction: column; zoom: var(--z, 1); height: calc(100vh / var(--z, 1)); }
+header { display: flex; gap: 14px; align-items: center; padding: 4px 12px; border-bottom: 1px solid var(--line); white-space: nowrap; overflow: hidden; }
+header .brand { font-weight: 700; letter-spacing: .02em; } header .sp { flex: 1; }
+header .host { color: var(--muted); }
+.badge { padding: 0 7px; border-radius: var(--r); font-weight: 700; background: var(--warn); color: #000; }
+
+.strip { display: grid; grid-template-columns: 1.45fr repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line); border-bottom: 1px solid var(--line); }
+.headline { background: var(--panel); padding: 8px 14px; display: flex; flex-direction: column; justify-content: center; gap: 4px; min-width: 0; }
+.headline .lead { font-size: 18px; font-weight: 700; line-height: 1.2; }
+.headline .rest { font-size: 13px; color: var(--ink); line-height: 1.35; }
+.headline .rest span + span::before { content: " · "; color: var(--muted); }
+.reading { background: var(--panel); padding: 7px 12px 8px; min-width: 0; box-shadow: inset 3px 0 0 transparent; }
+.reading.lv-warn { box-shadow: inset 3px 0 0 var(--warn); background: color-mix(in srgb, var(--warn) 9%, var(--panel)); }
+.reading.lv-bad { box-shadow: inset 3px 0 0 var(--fail); background: color-mix(in srgb, var(--fail) 13%, var(--panel)); }
+.rk { font-size: 11px; color: var(--muted); }
+.rv { font-size: 26px; font-weight: 700; line-height: 1.15; white-space: nowrap; }
+.rv small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.lv-warn .rv { color: var(--warn); } .lv-bad .rv { color: var(--fail); }
+.rbar { display: flex; height: 5px; margin: 4px 0 4px; background: var(--line); border-radius: 3px; overflow: hidden; }
+.rbar i { display: block; height: 100%; }
+.rs { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+main { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 2.05fr) minmax(0, 1.15fr) minmax(0, 1.3fr); gap: 1px; background: var(--line); }
+.col { background: var(--bg); display: flex; flex-direction: column; gap: 1px; min-width: 0; min-height: 0; overflow: hidden; }
+section { background: var(--panel); padding: 5px 10px 5px; min-width: 0; min-height: 0; overflow: hidden; flex: 0 1 auto; display: flex; flex-direction: column; }
+section.grow { flex: var(--w, 1) 1 auto; }
+section.fixed { flex: var(--w, 1) 1 0; }
+section.compact { flex: 0 0 auto; }
+section > div, section > table { flex: none; }
+section h2 { margin: 0 0 3px; font-size: 12px; font-weight: 700; color: var(--ink); display: flex; gap: 8px; align-items: baseline; white-space: nowrap; }
+section h2 .muted { font-weight: 400; }
+section h2 .more { margin-left: auto; font-weight: 400; font-size: 10px; color: var(--muted); }
+.tabs { display: inline-flex; gap: 0; margin-left: 4px; }
+.tabs button { padding: 0 8px; border-radius: 0; font-size: 11px; background: transparent; color: var(--muted); }
+.tabs button:first-child { border-radius: var(--r) 0 0 var(--r); } .tabs button:last-child { border-radius: 0 var(--r) var(--r) 0; }
+.tabs button.on { background: var(--chip); color: var(--ink); border-color: var(--accent); }
+
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; color: var(--muted); font-weight: 400; font-size: 10px; border-bottom: 1px solid var(--line); padding: 1px 4px; white-space: nowrap; }
+th.n { text-align: right; }
+td { padding: 2px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
+td.n { text-align: right; }
+td.cut { max-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mini { width: 54px; } .mini svg { height: 14px; }
+tr.click { cursor: pointer; } tr.click:hover td { background: var(--chip); }
+.st { font-weight: 700; white-space: nowrap; }
+.fam { white-space: nowrap; color: var(--ink); }
+.kv { display: flex; flex-wrap: wrap; gap: 1px 14px; margin-bottom: 3px; }
+.kv b { font-weight: 400; color: var(--muted); }
+.chips span { display: inline-block; padding: 0 6px; margin: 1px 3px 1px 0; border-radius: var(--r); background: var(--chip); border: 1px solid var(--line); }
+.pbar { display: inline-block; width: 46px; height: 6px; background: var(--line); border-radius: 3px; vertical-align: middle; overflow: hidden; margin-right: 5px; }
+.pbar i { display: block; height: 100%; background: var(--series); } .pbar i.ok { background: var(--pass); } .pbar i.warn { background: var(--warn); } .pbar i.bad { background: var(--fail); }
+.stack { display: flex; height: 8px; background: var(--line); border-radius: 3px; overflow: hidden; margin: 3px 0; } .stack i { display: block; height: 100%; }
+.mrow { display: grid; grid-template-columns: 70px 50px minmax(0, 1fr); gap: 6px; align-items: center; margin-bottom: 2px; }
+.sparks { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 8px; margin: 2px 0 3px; }
+.sparks div { font-size: 10px; color: var(--muted); } .sparks svg { display: block; width: 100%; height: 22px; }
+.cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(24px, 1fr)); gap: 2px; margin: 3px 0; }
+.cores i { display: block; text-align: center; font-style: normal; font-size: 10px; padding: 2px 0; border-radius: 2px; color: var(--ink); background: var(--chip); }
+.empty { color: var(--muted); }
+
+.alert { padding: 2px 6px; border-left: 3px solid var(--warn); margin-bottom: 2px; background: color-mix(in srgb, var(--warn) 9%, transparent); }
+.alert.bad { border-left-color: var(--fail); background: color-mix(in srgb, var(--fail) 12%, transparent); }
+.trow { padding: 1px 0; border-bottom: 1px solid var(--line); font-size: 11px; line-height: 1.25; }
+.trow .l1 { display: flex; gap: 8px; align-items: baseline; } .trow .l1 .tn { font-weight: 700; } .trow .l1 .ago { margin-left: auto; color: var(--muted); }
+.trow.one { display: flex; gap: 8px; align-items: baseline; white-space: nowrap; overflow: hidden; }
+.trow.one .tn { font-weight: 700; } .trow.one .ago { margin-left: auto; color: var(--muted); }
+.trow .l2 { color: var(--muted); display: flex; flex-wrap: nowrap; gap: 0 10px; white-space: nowrap; overflow: hidden; }
+.trow .l2 > :first-child { overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; } .trow .l2 b { color: var(--ink); font-weight: 400; }
+.tbar { height: 4px; background: var(--line); border-radius: 2px; margin: 2px 0; overflow: hidden; } .tbar i { display: block; height: 100%; background: var(--run); }
+
+/* the agent column */
+.report { border-left: 3px solid var(--accent); padding-left: 9px; }
+.report.stale { border-left-color: var(--warn); }
+.report .rl { margin-bottom: 3px; overflow-wrap: anywhere; font-size: 14px; line-height: 1.4; }
+.report .rl.first { font-weight: 700; font-size: 19px; line-height: 1.25; margin-bottom: 7px; }
+.report .rl b { color: var(--muted); font-weight: 400; }
+.repmeta { display: flex; gap: 8px; align-items: center; color: var(--muted); margin-bottom: 6px; white-space: nowrap; }
+.repmeta .sp { flex: 1; }
+.working { color: var(--accent); animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+.chatlog { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; gap: 5px; overflow: hidden; }
+.msg { padding: 4px 8px; border-radius: var(--r); background: var(--bg); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.agent { border-color: var(--accent); }
+.msg .who { color: var(--muted); font-size: 10px; }
+.msg .acts { margin-top: 3px; font-size: 11px; }
+.quick { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0 2px; }
+.quick button { padding: 0 8px; border-radius: 10px; font-size: 11px; background: transparent; color: var(--muted); }
+form.chat { display: grid; grid-template-columns: 90px minmax(0, 1fr) auto; gap: 4px; margin-top: 3px; }
+.tape div { padding: 1px 0; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 6px; }
+.tape .x { overflow-wrap: anywhere; }
+
+.drawer { position: fixed; inset: 6vh 6vw; background: var(--panel); border: 1px solid var(--line); display: none; flex-direction: column; z-index: 5; box-shadow: 0 10px 40px #0008; }
+.drawer.open { display: flex; }
+.drawer header { border-bottom: 1px solid var(--line); }
+.drawer pre { margin: 0; padding: 8px; overflow: auto; flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+html.tv form.chat, html.tv .quick { display: none; }
+html.tv.idle, html.tv.idle * { cursor: none; }
+.pies { display: flex; gap: 6px; }
+.pie { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+.pie svg { width: 64px; height: 64px; flex: none; }
+.pie .t { font-size: 11px; color: var(--muted); }
+.lg { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; line-height: 1.3; }
+.lg i { display: inline-block; width: 8px; height: 8px; margin-right: 4px; border-radius: 2px; }
+</style>
+</head>
+<body>
+<header>
+  <b class="brand">Spark cockpit</b>
+  <span class="host" id="host"></span>
+  <span id="conn" class="muted">connecting</span>
+  <span id="daemon"></span>
+  <span id="hold"></span>
+  <span class="sp"></span>
+  <span id="clock" class="muted"></span>
+  <select id="style" aria-label="Style"><option value="terminal">Terminal</option><option value="daylight">Daylight</option><option value="control">Control room</option><option value="contrast">High contrast</option><option value="amber">Amber</option></select>
+  <button id="tvbtn" type="button" aria-label="TV mode: hides the chat form and the idle pointer">TV mode</button>
+</header>
+<div class="strip" id="strip" aria-label="Summary"></div>
+<main>
+  <div class="col">
+    <section style="--w:.8" id="sec-attn"><h2>Needs attention</h2><div id="alerts"></div></section>
+    <section id="sec-tasks"><h2>Agents and tasks <span class="muted" id="task-sum"></span></h2><div id="tasks"></div></section>
+    <section class="grow" style="--w:3"><h2>Activity <span class="tabs" id="act-tabs"></span> <span class="muted" id="act-sum"></span></h2><div class="scroll"><table id="activity"></table></div></section>
+    <section class="grow" style="--w:1"><h2>Where the load goes</h2><div id="breakdown"></div></section>
+    <section style="--w:1" id="sec-queue"><h2>Queue <span class="muted" id="queue-sum"></span></h2><div id="budget"></div><div><table id="queue"></table></div><div id="foreign"></div></section>
+    <section style="--w:1" id="sec-ctr"><h2>Containers <span class="muted" id="ctr-sum"></span></h2><div><table id="containers"></table></div></section>
+    <section style="--w:.8" id="sec-builds"><h2>Builds and tests</h2><div><table id="builds"></table></div></section>
+  </div>
+  <div class="col">
+    <section style="--w:1.5"><h2>GPU <span class="muted" id="gpu-sum"></span></h2><div id="gpu"></div></section>
+    <section style="--w:1.5"><h2>Storage <span class="muted" id="disk-sum"></span></h2><div id="storage"></div></section>
+    <section style="--w:1.7"><h2>CPU and network</h2><div id="cpunet"></div></section>
+    <section style="--w:1.4"><h2>System health</h2><div id="syshealth"></div></section>
+    <section style="--w:1.2"><h2>Sessions and services</h2><div id="sessions"></div></section>
+  </div>
+  <div class="col">
+    <section class="fixed" style="--w:5" id="sec-report"><h2>Status report <span class="muted" id="rep-sum"></span></h2><div id="report"></div></section>
+    <section class="fixed" style="--w:2.9" id="sec-chat">
+      <h2>Ask the agent <span class="muted" id="agent-state"></span></h2>
+      <div class="chatlog" id="chat" aria-live="polite"></div>
+      <div class="quick" id="quick"></div>
+      <form class="chat" id="chatform">
+        <input id="who" placeholder="your name" aria-label="Your name" required>
+        <input id="say" placeholder="ask what is happening, or ask for a change" aria-label="Message" required>
+        <button type="submit">Send</button>
+      </form>
+    </section>
+    <section class="fixed" style="--w:1"><h2>Events <input id="filter" placeholder="filter" aria-label="Filter the events" style="padding:0 6px;font-size:11px"></h2><div class="tape" id="tape"></div></section>
+  </div>
+</main>
+<div class="drawer" id="drawer" role="dialog" aria-label="Job log">
+  <header><b id="dtitle"></b><span class="sp"></span><button type="button" id="dclose">close</button></header>
+  <pre id="dlog"></pre>
+</div>
+<script src="common.js"></script>
+<script>
+'use strict';
+function header(S) {
+  const st = S.status;
+  $('host').textContent = (st?.sys?.host || '') + (A(S).uptime_s ? ` · up ${dur(A(S).uptime_s)}` : '') + (st?.sys?.users?.length ? ` · ${st.sys.users.join(', ')} logged in` : '');
+  $('daemon').replaceChildren(S.daemon_ok ? h('span', { class: 'ok' }, '● Daemon healthy') : h('span', { class: 'bad' }, '✖ Daemon not running'));
+  const c = st?.config;
+  $('hold').replaceChildren(c?.hold ? h('span', { class: 'badge' }, `Queue held by ${c.hold_by}: ${c.hold_why || ''}`) : '');
+}
+
+// ---------- work column ----------
+function attention(S) {
+  const items = S.h.issues.filter(i => !READING_KEYS.has(i.key)).slice(0, 12);
+  $('sec-attn').style.display = items.length ? '' : 'none';
+  $('alerts').replaceChildren(...items.map(i => h('div', { class: 'alert ' + (i.level === 'bad' ? 'bad' : ''), title: i.text }, h('span', { class: 'g ' + i.level }, GLYPH[i.level]), ' ', i.ts ? hhmm(i.ts) + ' ' : '', i.text)));
+}
+
+let actView = localStorage.getItem('cockpit-act') || 'groups';
+function activity(S) {
+  $('act-tabs').replaceChildren(...[['groups', 'Workloads'], ['procs', 'Processes']].map(([k, t]) => h('button', { type: 'button', class: actView === k ? 'on' : '', onclick: () => { actView = k; localStorage.setItem('cockpit-act', k); activity(S); requestAnimationFrame(fitRows); } }, t)));
+  const a = A(S), st = S.status, cpus = st?.sys?.cpus || 1, total = st?.sys?.mem_total_gb || 1, jobs = new Set((st?.jobs || []).map(j => 'sc-' + j.id));
+  if (actView === 'procs') {
+    const P = a.top || [], multi = new Set(P.map(p => p.user)).size > 1;
+    $('act-sum').textContent = `top ${P.length} by CPU of ${a.nprocs ?? '-'} processes`;
+    $('activity').replaceChildren(h('thead', {}, h('tr', {}, [h('th', {}, 'Process'), multi ? h('th', {}, 'User') : null, h('th', { class: 'n' }, 'PID'), h('th', { class: 'n' }, 'CPU %'), h('th', { class: 'n' }, 'RAM GB'), h('th', { class: 'n' }, 'Running')])),
+      h('tbody', {}, P.map(p => { const cl = lvl(p.cpu / cpus, 50, 80);
+        return h('tr', { title: `${p.cmd}\ndisk ${mbs(p.read_mb_s)} r / ${mbs(p.write_mb_s)} w MB/s` }, h('td', { class: 'cut', style: 'width:50%' }, h('span', { class: 'fam' }, (FAM[p.family] || '· other').split(' ')[0] + ' '), p.label),
+          multi ? h('td', {}, p.user) : null, h('td', { class: 'n muted' }, p.pid), h('td', { class: 'n ' + lcls(cl) }, cl && cl !== 'ok' ? GLYPH[cl] + ' ' : '', fmt(p.cpu, 0)), h('td', { class: 'n' }, fmt(p.rss_gb, 1)), h('td', { class: 'n' }, dur(p.age_s))); })));
+    return;
+  }
+  const G = a.groups || [], multi = new Set(G.map(g => g.user)).size > 1, anyIo = G.some(g => g.read_mb_s + g.write_mb_s > 0.05), anyJob = G.some(g => g.unit && jobs.has(g.unit));
+  $('act-sum').textContent = `${G.length} groups of ${a.nprocs ?? '-'} processes`;
+  $('activity').replaceChildren(h('thead', {}, h('tr', {}, [h('th', {}, 'Kind'), h('th', {}, 'Workload'), multi ? h('th', {}, 'User') : null, h('th', { class: 'n' }, 'CPU %'), h('th', {}, 'Last 3 min'), h('th', { class: 'n' }, 'RAM GB'), anyIo ? h('th', { class: 'n' }, 'Disk r / w MB/s') : null, h('th', { class: 'n' }, 'Running'), anyJob ? h('th', {}, 'Queue job') : null])),
+    h('tbody', {}, G.map(g => { const cl = lvl(g.cpu / cpus, 50, 80), ml = lvl(g.rss_gb / total * 100, 25, 50);
+      return h('tr', { title: g.cmd + `\n${fmt(g.cpu / cpus, 0)}% of the machine's CPU, ${fmt(g.rss_gb / total * 100, 0)}% of its memory` },
+        h('td', {}, h('span', { class: 'fam' }, FAM[g.family] || g.family)), h('td', { class: 'cut', style: 'width:34%' }, g.family === 'build' ? g.tools.slice(0, 3).join(', ') : g.label, g.n > 1 ? h('span', { class: 'muted' }, ` ×${g.n}`) : ''),
+        multi ? h('td', {}, g.user) : null, h('td', { class: 'n ' + lcls(cl) }, cl && cl !== 'ok' ? GLYPH[cl] + ' ' : '', fmt(g.cpu, 0)), miniCell(g.hist, 0), h('td', { class: 'n ' + lcls(ml) }, ml && ml !== 'ok' ? GLYPH[ml] + ' ' : '', fmt(g.rss_gb, 1)),
+        anyIo ? h('td', { class: 'n' }, `${mbs(g.read_mb_s)} / ${mbs(g.write_mb_s)}`) : null, h('td', { class: 'n' }, dur(g.age_s)),
+        anyJob ? h('td', { class: g.unit && jobs.has(g.unit) ? '' : 'muted' }, g.unit && jobs.has(g.unit) ? g.unit.slice(3) : '-') : null); })));
+}
+
+function tasks(S) {
+  const real = S.board.tasks.filter(t => t.agent !== 'cockpit-watch'), sess = A(S).agents || [];
+  $('sec-tasks').classList.remove('compact');
+  $('task-sum').textContent = `${sess.filter(x => x.state === 'active').length} active sessions · ${real.filter(t => t.status === 'running' && !t.stale).length} tasks running · ${real.filter(t => t.problem || t.stale).length} with problems`;
+  $('tasks').replaceChildren(...agentsView(S, { maxTasks: 4, maxDone: 2, maxSessions: 4, maxWatch: 2 }));
+}
+
+function queueTable(S) {
+  const st = S.status, J = st?.jobs || [], live = J.filter(j => ['running', 'stopping'].includes(j.state)), qd = J.filter(j => j.state === 'queued');
+  const sec = $('sec-queue'), idle = !live.length && !qd.length;
+  sec.classList.toggle('compact', !J.length);
+  $('queue-sum').textContent = st ? `${live.length} running · ${qd.length} queued · ${fmt(st.committed_gb, 0)} of ${st.config.budget_gb} GB committed${st.foreign_gb ? ` · ${fmt(st.foreign_gb, 0)} GB other` : ''}` : '';
+  if (st && !idle) {
+    const bud = st.config.budget_gb, c = st.committed_gb, f = st.foreign_gb || 0;
+    $('budget').replaceChildren(h('div', { class: 'stack', title: 'committed by queue jobs, other heavy processes, free' }, h('i', { style: `width:${c / bud * 100}%;background:var(--${COLOR[S.h.L.queue] || 'pass'})` }), h('i', { style: `width:${f / bud * 100}%;background:var(--warn)` })));
+  } else $('budget').replaceChildren();
+  if (!J.length) { $('queue').replaceChildren(h('tbody', {}, h('tr', {}, h('td', { class: 'muted' }, 'Queue empty')))); }
+  else $('queue').replaceChildren(h('thead', {}, h('tr', {}, ['State', 'Job', 'GB now / cap', 'Peak', 'Time', 'Agent', 'For', 'Why or waiting for'].map(x => h('th', {}, x)))),
+    h('tbody', {}, J.map(j => h('tr', { class: 'click', onclick: () => openLog(j.id), title: j.cmd },
+      h('td', {}, statusTag(j.state, j.state + (j.exclusive ? ' *' : '') + (j.restarts ? ` x${j.restarts}` : '') + (j.state === 'failed' ? ` (${j.exit})` : ''))), h('td', {}, j.name),
+      h('td', { class: 'n' }, `${j.mem_now_gb ?? '-'} / ${j.mem_gb}`), h('td', { class: 'n' }, j.mem_peak_gb ?? '-'), h('td', {}, ['running', 'stopping'].includes(j.state) ? ago(j.started) : j.state === 'queued' ? 'waiting ' + ago(j.created) : hhmm(j.ended)),
+      h('td', {}, j.agent), h('td', {}, j.by), h('td', { class: 'cut' }, j.state === 'queued' && j.waiting_for ? j.waiting_for : j.why || '')))));
+  $('foreign').replaceChildren(...(st?.foreign || []).map(p => h('div', { class: 'warn', title: p.cmd, style: 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis' }, `▲ Unmanaged, counts against the budget: pid ${p.pid} ${p.user} ${p.rss_gb} GB ${p.cmd}`)));
+}
+
+let showExited = false;
+function containers(S) {
+  const C = A(S).containers || [], X = A(S).exited || [], sec = $('sec-ctr');
+  sec.classList.toggle('compact', !C.length && !showExited);
+  const tot = k => C.reduce((a, c) => a + (c[k] || 0), 0);
+  $('ctr-sum').textContent = C.length ? `${C.length} running · ${fmt(tot('cpu'), 0)}% CPU · ${fmt(tot('mem_gb'), 1)} GB` : '';
+  const state = c => /unhealthy/.test(c.status) ? ['bad', 'unhealthy'] : /starting|Restarting/.test(c.status) ? ['warn', /Restarting/.test(c.status) ? 'restarting' : 'starting'] : ['ok', 'up'];
+  const rows = C.map(c => { const [lv, word] = state(c), ml = lvl(c.mem_pct, 75, 90);
+    return h('tr', { title: `${c.image}\n${c.status}\nports: ${c.ports || 'none'}\nnet total ${c.net_total || ''}\nblock total ${c.blk_total || ''}` },
+      h('td', {}, h('span', { class: 'st ' + lv }, GLYPH[lv] + ' ' + word)), h('td', { class: 'cut', style: 'width:30%' }, c.name, h('span', { class: 'muted' }, ' ' + c.image)), h('td', { class: 'muted' }, (c.status || '').replace(/^Up /, '').replace(/ \(.*/, '')),
+      h('td', { class: 'n' }, fmt(c.cpu, 1)), miniCell(c.hist, 0), h('td', { class: 'n', title: `limit ${c.mem_limit_gb} GB` }, bar(c.mem_pct, ml), `${fmt(c.mem_gb, 2)} GB`),
+      h('td', { class: 'n' }, `${mbs(c.net_rx_mb_s)} / ${mbs(c.net_tx_mb_s)}`), h('td', { class: 'n' }, `${mbs(c.blk_read_mb_s)} / ${mbs(c.blk_write_mb_s)}`)); });
+  const dead = (showExited || C.length ? X.slice(0, showExited ? 6 : 2) : []).map(c => { const m = /Exited \((\d+)\) (.*) ago/.exec(c.status), bad = m && m[1] !== '0' && recent(m[2]);
+    return h('tr', { class: bad ? '' : 'muted', title: c.status }, h('td', {}, h('span', { class: 'st ' + (bad ? 'bad' : 'muted') }, bad ? '✖ exit ' + m[1] : '■ ' + (m && m[1] !== '0' ? 'exit ' + m[1] : 'exited'))), h('td', { class: 'cut' }, c.name, h('span', { class: 'muted' }, ' ' + c.image)), h('td', { colspan: 6 }, m ? m[2] + ' ago' : c.status)); });
+  const toggle = X.length ? h('button', { type: 'button', style: 'padding:0 6px;font-size:11px;margin-left:8px', onclick: () => { showExited = !showExited; containers(S); requestAnimationFrame(fitRows); } }, showExited ? 'hide history' : `${X.length} stopped · show`) : null;
+  $('containers').replaceChildren(
+    C.length ? h('thead', {}, h('tr', {}, ['State', 'Container', 'Up', 'CPU %', 'Last 3 min', 'Memory', 'Net in / out MB/s', 'Disk r / w MB/s'].map(x => h('th', {}, x)))) : '',
+    h('tbody', {}, C.length ? rows : h('tr', {}, h('td', { class: 'muted', colspan: 8 }, 'No containers running', toggle)), dead));
+  if (C.length && toggle) $('ctr-sum').append(toggle);
+}
+
+function builds(S) {
+  const B = S.board.builds;
+  $('sec-builds').style.display = B.length ? '' : 'none';
+  $('builds').replaceChildren(h('tbody', {}, B.map(p => h('tr', { title: p.text || '' }, h('td', { class: 'muted' }, hhmm(p.ts)), h('td', {}, statusTag(p.status, p.status || p.kind)), h('td', { class: 'muted' }, p.kind), h('td', {}, p.task), h('td', { class: 'cut' }, p.title)))));
+}
+
+// ---------- machine column ----------
+function gpuPanel(S) {
+  const s = S.status?.sys, g = s?.gpu || {}, x = A(S).gpu_extra || {}, V = S.vitals || [], col = k => V.map(r => r[k]), L = S.h.L;
+  const util = +g['utilization.gpu'], tmp = +g['temperature.gpu'], pw = +g['power.draw'], thr = x.throttle || [], apps = g.apps || [];
+  $('gpu-sum').textContent = g.name || '';
+  $('gpu').replaceChildren(
+    h('div', { class: 'kv' }, h('span', {}, h('b', {}, 'Util '), isNaN(util) ? '-' : util + '%'), h('span', { class: lcls(L.gtemp) }, h('b', {}, 'Temp '), L.gtemp && L.gtemp !== 'ok' ? GLYPH[L.gtemp] + ' ' : '', isNaN(tmp) ? '-' : tmp + ' °C'),
+      h('span', {}, h('b', {}, 'Power '), isNaN(pw) ? '-' : fmt(pw, 0) + ' W' + (+x['power.limit'] ? ' of ' + fmt(+x['power.limit'], 0) : '')), h('span', {}, h('b', {}, 'SM clock '), `${g['clocks.sm'] ?? '-'} of ${x['clocks.max.sm'] ?? '-'} MHz`),
+      h('span', {}, h('b', {}, 'State '), (x.pstate || '-') + (x.pstate === 'P8' ? ' (idle)' : x.pstate === 'P0' ? ' (max)' : '')), h('span', {}, h('b', {}, 'Memory controller '), isNaN(+x['utilization.memory']) ? '-' : x['utilization.memory'] + '%')),
+    h('div', { class: 'sparks' }, sparkBox('Utilization, last hour', col('gpu_util'), { min: 0, max: 100 }), sparkBox('Temperature', col('gpu_temp'), { color: L.gtemp && L.gtemp !== 'ok' ? COLOR[L.gtemp] : null }), sparkBox('Power', col('gpu_power'), { min: 0 })),
+    h('div', { class: 'kv' }, h('span', {}, h('b', {}, 'Throttling '), thr.length ? thr.map(t => h('span', { class: t.level === 'bad' ? 'bad' : 'warn' }, GLYPH[t.level] + ' ' + t.name + ' ')) : h('span', { class: 'ok' }, '● none')),
+      h('span', {}, h('b', {}, 'Compute processes '), apps.length ? apps.map(a => `${a.name} (${a.pid})`).join(', ') : 'none reported (shared memory, not listed per process)')));
+}
+
+function storagePanel(S) {
+  const io = S.status?.sys?.io || {}, V = S.vitals || [], col = k => V.map(r => r[k]), M = A(S).mounts || [];
+  $('disk-sum').textContent = Object.entries(io).map(([k, v]) => `${k} read ${mbs(v.read_mb_s)} · write ${mbs(v.write_mb_s)} MB/s`).join(' · ');
+  const G = (A(S).groups || []).filter(g => g.read_mb_s + g.write_mb_s > 0.05).sort((a, b) => b.read_mb_s + b.write_mb_s - a.read_mb_s - a.write_mb_s).slice(0, 4), C = (A(S).containers || []).filter(c => (c.blk_read_mb_s || 0) + (c.blk_write_mb_s || 0) > 0.05);
+  $('storage').replaceChildren(
+    ...M.map(m => { const used = 100 * (1 - m.free_gb / m.total_gb), l = worst(lvl(used, 85, 93), lvl(m.inodes_pct, 80, 95)); return h('div', { class: 'mrow', title: `${m.device} (${m.fs}), inodes ${m.inodes_pct ?? '-'}% used` }, h('span', { class: 'muted' }, m.mount), bar(used, l),
+      h('span', { class: lcls(l) }, (l && l !== 'ok' ? GLYPH[l] + ' ' : '') + `${fmt(used, 0)}% used · ${m.free_gb} of ${fmt(m.total_gb, 0)} GB free`)); }),
+    h('div', { class: 'sparks' }, sparkBox('Read MB/s, last hour', col('read_mb_s'), { min: 0 }), sparkBox('Write MB/s', col('write_mb_s'), { min: 0 })),
+    h('div', { class: 'kv' }, G.length ? G.map(g => h('span', {}, h('b', {}, g.label + ' '), `${mbs(g.read_mb_s)} r / ${mbs(g.write_mb_s)} w MB/s`)) : h('span', { class: 'muted' }, 'No process of the daemon account is doing disk I/O (other accounts are not visible).'),
+      C.map(c => h('span', {}, h('b', {}, c.name + ' '), `${mbs(c.blk_read_mb_s)} r / ${mbs(c.blk_write_mb_s)} w MB/s`))));
+}
+
+function cpuNetPanel(S) {
+  const a = A(S), s = S.status?.sys, cores = a.cores || [], psi = a.psi || {}, V = S.vitals || [], temps = Object.entries(a.temps || {}).sort((x, y) => y[1] - x[1]).slice(0, 4);
+  const cell = (p, i) => { const l = p > 85 ? 'bad' : p > 50 ? 'warn' : null; return h('i', { title: `core ${i}: ${p}%`, style: l ? `background:color-mix(in srgb,var(--${COLOR[l]}) 55%,var(--chip))` : `opacity:${(0.55 + p / 220).toFixed(2)}` }, Math.round(p)); };
+  const stall = (k, label) => { const v = psi[k + '_some'], l = lvl(v, k === 'io' ? 10 : 5, k === 'io' ? 30 : 20); return h('span', { class: lcls(l) }, h('b', {}, label + ' '), l && l !== 'ok' ? GLYPH[l] + ' ' : '', fmt(v, 1) + '%'); };
+  $('cpunet').replaceChildren(
+    h('div', { class: 'kv' }, h('span', {}, h('b', {}, 'Load 1 / 5 / 15 min '), (s?.load || []).join(' / ')), h('span', {}, h('b', {}, 'Cores '), s?.cpus ?? '-'), stall('cpu', 'CPU wait'), stall('memory', 'Memory wait'), stall('io', 'Disk wait')),
+    h('div', { class: 'cores', title: 'busy % per core: amber over 50, red over 85' }, cores.map(cell)),
+    h('div', { class: 'sparks' }, sparkBox('CPU busy %, last hour', V.map(r => r.cpu_pct), { min: 0, max: 100 }), sparkBox('Network in + out MB/s', V.map(r => (r.net_rx || 0) + (r.net_tx || 0)), { min: 0 })),
+    h('div', { class: 'kv' }, Object.entries(a.net || {}).map(([k, v]) => { const u = v.speed_mbps ? (v.rx_mb_s + v.tx_mb_s) * 8 / v.speed_mbps * 100 : null; return h('span', {}, h('b', {}, k + ' '), `${fmt(v.rx_mb_s, 2)} in / ${fmt(v.tx_mb_s, 2)} out MB/s`,
+      v.speed_mbps ? h('span', { class: 'muted' }, ` (${fmt(u, 1)}% of ${v.speed_mbps >= 1000 ? v.speed_mbps / 1000 + ' Gb/s' : v.speed_mbps + ' Mb/s'})`) : '', v.err_delta > 0 ? h('span', { class: 'warn' }, ` ▲ +${v.err_delta} errors just now`) : v.errors ? h('span', { class: 'muted' }, ` ${v.errors} errors since boot, not rising`) : ''); })),
+    h('div', { class: 'kv' }, temps.map(([k, v]) => { const l = lvl(v, 75, 90); return h('span', { class: lcls(l) }, h('b', {}, k + ' '), (l && l !== 'ok' ? GLYPH[l] + ' ' : '') + fmt(v, 0) + ' °C'); })));
+}
+
+function sysHealth(S) {
+  const a = A(S), vm = a.vm || {}, tn = a.tnet || a.tailnet || {}, s = S.status?.sys, F = a.failed_units || [];
+  const oom = vm.oom_kill_new > 0 ? ['bad', `✖ ${vm.oom_kill_new} new OOM kill(s)`] : vm.oom_kill_total > 0 ? ['warn', `▲ ${vm.oom_kill_total} OOM kills since boot (none new)`] : ['ok', '● No OOM kills since boot'];
+  const so = vm.swap_out_mb_s, sl = lvl(so, 1, 20);
+  $('syshealth').replaceChildren(
+    h('div', { class: 'kv' }, h('span', { class: oom[0] }, oom[1]), h('span', { class: lcls(sl) }, h('b', {}, 'Swap '), `${fmt(s?.swap_used_gb, 1)} GiB used · in ${fmt(vm.swap_in_mb_s, 1)} / out ${fmt(so, 1)} MB/s`, sl && sl !== 'ok' ? ' ' + GLYPH[sl] : '')),
+    F.length ? h('div', { class: 'chips' }, h('b', { class: 'muted' }, 'Failed units  '), F.slice(0, 3).map(f => h('span', { class: 'warn', title: `${f.scope}: ${f.desc}` }, '▲ ' + f.unit.replace(/\.(service|scope)$/, ''))), F.length > 3 ? h('span', { class: 'muted' }, `+${F.length - 3} more`) : '') : h('div', { class: 'ok' }, '● No failed systemd units'),
+    h('div', { class: 'chips' }, h('b', { class: 'muted' }, 'Tailnet  '), tn.state && tn.state !== 'Running' ? h('span', { class: 'bad' }, '✖ ' + tn.state) : h('span', { class: 'ok' }, `● ${(tn.online || []).length} online of ${tn.total ?? '-'}`),
+      Object.values((tn.online || []).reduce((m, p) => { (m[p.name] ||= { ...p, n: 0 }).n++; m[p.name].active ||= p.active; return m; }, {})).map(p => h('span', { title: `${p.os || 'shared device'}, ${p.path}` }, (p.active ? '▶ ' : '') + p.name.replace('device-of-shared-to-user', 'shared device') + (p.n > 1 ? ` ×${p.n}` : '')))),
+    (tn.health || []).map(w => h('div', { class: 'warn' }, '▲ Tailscale: ' + w)));
+}
+
+function sessions(S) {
+  const a = A(S), T = a.tmux || [], L = a.listeners || [], U = (a.users || []).filter(u => u.cpu >= 1 || u.rss_gb >= 0.5), nowS = Date.now() / 1000;
+  $('sessions').replaceChildren(
+    h('div', { class: 'chips' }, h('b', { class: 'muted' }, 'Accounts  '), U.map(u => h('span', { title: `${u.procs} processes` }, h('b', {}, u.user), ` ${fmt(u.cpu, 0)}% CPU · ${fmt(u.rss_gb, 1)} GB`))),
+    h('div', { class: 'chips' }, h('b', { class: 'muted' }, 'tmux  '), T.length ? T.map(t => h('span', { title: `${t.windows} window(s), created ${new Date(t.created * 1000).toLocaleString()}` }, h('b', {}, t.name), t.attached ? ' ●' : '', ` idle ${dur(nowS - t.active)}`, t.running.length ? ' · ' + t.running.join(', ') : '')) : h('span', { class: 'muted' }, 'none')),
+    h('div', { class: 'chips' }, h('b', { class: 'muted' }, 'Listening  '), [...new Map(L.filter(l => !l.local || l.proc).map(l => [l.port, l])).values()].map(l => h('span', { title: `${l.addr}:${l.port}`, class: l.local ? 'muted' : '' }, `:${l.port}`, l.proc ? ' ' + l.proc : '', l.local ? ' (local)' : ''))));
+}
+
+function breakdown(S) {
+  const s = S.status?.sys, a = A(S), G = a.groups || [], L = S.h.L, cpus = s?.cpus || 1, out = [];
+  if (!s) return;
+  const byFam = k => { const m = {}; for (const g of G) m[g.family] = (m[g.family] || 0) + g[k]; return Object.entries(m).filter(([, v]) => v > 0.005).sort((x, y) => y[1] - x[1]).slice(0, 4); };
+  const FC = { build: '#a78bfa', engine: '#2dd4bf', python: '#60a5fa', agent: '#f472b6', container: '#38bdf8', session: '#94a3b8', other: '#94a3b8' };  // shape and label identify the kind; these hues only separate slices
+  const used = s.mem_total_gb - s.mem_available_gb, fam = byFam('rss_gb'), known = fam.reduce((x, [, v]) => x + v, 0);
+  out.push(pie('RAM in use by kind', [...fam.map(([f, v]) => ({ l: f, v, c: FC[f], g: FAM[f].split(' ')[0] })), { l: 'rest of system', v: Math.max(0, used - known), c: 'var(--series)' }], fmt(used, 0), ' GiB'));
+  const busy = (a.cpu_pct || 0) / 100 * cpus;
+  if (busy >= 0.5) { const cf = byFam('cpu').map(([f, v]) => [f, v / 100]), ck = cf.reduce((x, [, v]) => x + v, 0); out.push(pie('CPU by kind', [...cf.map(([f, v]) => ({ l: f, v, c: FC[f], g: FAM[f].split(' ')[0] })), { l: 'rest of system', v: Math.max(0, busy - ck), c: 'var(--series)' }], fmt(a.cpu_pct, 0) + '%', ' cores')); }
+  else out.push(h('div', { class: 'pie' }, h('div', {}, h('div', { class: 't' }, 'CPU by kind'), h('div', { class: 'muted' }, `Idle: ${fmt(a.cpu_pct, 0)}% of ${cpus} cores busy`))));
+  $('breakdown').replaceChildren(h('div', { class: 'pies' }, out));
+}
+
+// ---------- agent column ----------
+function lastReport(S) { return [...S.chat].reverse().find(m => m.role === 'agent' && m.kind === 'report'); }
+function reportCard(S) {
+  const rep = lastReport(S), every = S.status?.config?.report_min ?? 30, asking = S.chat.some(m => m.role === 'human' && m.kind === 'report' && !S.chat.some(r => r.reply_to === m.id));
+  const ageMin = rep ? (nowMs() - new Date(rep.ts).getTime()) / 60000 : null, stale = rep && every && ageMin > every * 2.5;
+  $('rep-sum').textContent = rep ? `${hhmm(rep.ts)} · ${ago(rep.ts)} ago` : '';
+  $('rep-sum').title = every ? `Written every ${every} minutes when something changed, or when someone presses Report now` : '';
+  const btn = h('button', { type: 'button', id: 'repbtn', disabled: asking ? 'disabled' : null, onclick: reportNow }, asking ? 'Writing…' : 'Report now');
+  const lines = rep ? rep.text.split('\n').filter(l => l.trim()) : [];
+  $('report').replaceChildren(h('div', { class: 'repmeta' }, asking ? h('span', { class: 'working' }, '◌ The agent is writing a report') : stale ? h('span', { class: 'warn' }, `▲ This report is ${dur(ageMin * 60)} old`) : h('span', {}, rep ? 'Written by the resident agent' : 'No report yet'), h('span', { class: 'sp' }), btn),
+    h('div', { class: 'report' + (stale ? ' stale' : '') }, rep ? renderReport(rep.text)
+      : [h('div', { class: 'rl muted' }, `The agent writes a short report every ${every || 30} minutes when something changed. Press Report now for one immediately.`)]));
+}
+async function sendChat(body) {
+  const name = $('who').value.trim();
+  if (!name) { $('who').focus(); $('who').placeholder = 'your name first'; return false; }
+  localStorage.setItem('cockpit-name', name);
+  const r = await fetch('api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, ...body }) });
+  if (!r.ok) { alert((await r.json()).error); return false; }
+  return true;
+}
+const reportNow = () => sendChat({ report: true });
+
+let lastChat = '';
+function chat(S) {
+  const C = S.chat.filter(m => m.kind !== 'report'), pend = S.chat.filter(m => m.role === 'human' && m.kind !== 'report' && !S.chat.some(r => r.reply_to === m.id));
+  const lastAgent = [...C].reverse().find(m => m.role === 'agent');
+  $('agent-state').replaceChildren(pend.length ? h('span', { class: 'working' }, `◌ working on ${pend.length} message${pend.length > 1 ? 's' : ''} (${ago(pend[0].ts)})`) : h('span', {}, lastAgent ? `● ready · last reply ${ago(lastAgent.ts)} ago` : '● ready'));
+  const key = C.map(m => m.id).join() + pend.length;
+  if (key !== lastChat) {
+    lastChat = key;
+    $('chat').replaceChildren(...(C.length ? C.slice(-40).map(m => h('div', { class: 'msg ' + m.role }, h('div', { class: 'who' }, `${m.name} · ${m.role === 'agent' ? 'agent' : 'asked'} · ${hhmm(m.ts)}`), m.text,
+      m.actions?.length ? h('div', { class: 'acts' }, m.actions.map(a => h('div', { class: a.ok ? 'ok' : 'bad' }, `${a.ok ? '✔' : '✖'} ${a.verb} ${a.job || ''}: ${a.result}`))) : null))
+      : [h('div', { class: 'empty' }, 'Ask the agent what is happening, why something is slow, or ask it to queue, stop, restart or hold work.')]));
+  }
+  if (!$('quick').children.length) $('quick').replaceChildren(...['What needs attention?', 'What is running and who started it?', 'Why is the disk filling up?'].map(q => h('button', { type: 'button', onclick: async () => { $('say').value = q; if ($('who').value.trim()) { if (await sendChat({ text: q })) $('say').value = ''; } else $('who').focus(); } }, q)));
+}
+
+function tape(S) {
+  const f = $('filter').value.toLowerCase();
+  $('tape').replaceChildren(...S.tape.filter(x => !(x.src === 'chat') && (!f || JSON.stringify(x).toLowerCase().includes(f))).slice(0, 60).map(x => h('div', {},
+    h('span', { class: 'muted' }, hhmm(x.ts)), h('span', { class: 'x ' + (x.severity === 'error' || x.kind === 'failed' ? 'bad' : x.severity === 'warn' ? 'warn' : '') }, h('b', {}, x.agent), ' ', h('span', { class: 'muted' }, x.kind), x.task ? h('span', { class: 'run' }, ' ' + x.task) : '', ' ', x.text))));
+}
+
+// ---------- one screen, no scrolling ----------
+function fit() {
+  const z = +new URLSearchParams(location.search).get('zoom') || Math.max(0.5, Math.min(2.6, Math.min(innerWidth / 1440, innerHeight / 760)));
+  root.style.setProperty('--z', z.toFixed(3));
+}
+const TRIM = 'tbody tr, .alert, .tape > div, #tasks > *, #gpu > *, #storage > *, #cpunet > *, #syshealth > *, #sessions > *, #breakdown > *, #report .rl, #budget > *';
+function fitRows() {
+  const secs = [...document.querySelectorAll('main section')].filter(s => s.style.display !== 'none');
+  for (const sec of secs) sec.querySelectorAll('[data-fit-hidden]').forEach(r => { r.style.display = ''; r.removeAttribute('data-fit-hidden'); });
+  for (const sec of secs) {
+    const limit = sec.getBoundingClientRect().bottom - 4; let hidden = 0;
+    const chat = sec.querySelector('.chatlog');
+    if (chat) { for (const m of [...chat.children]) { if (chat.scrollHeight <= chat.clientHeight + 1) break; m.style.display = 'none'; m.setAttribute('data-fit-hidden', ''); hidden++; } }
+    else for (const r of sec.querySelectorAll(TRIM)) {
+      if (r.matches('#tasks > :first-child, #report .rl:first-child, tbody tr:first-child')) continue;
+      if (r.getBoundingClientRect().bottom > limit) { r.style.display = 'none'; r.setAttribute('data-fit-hidden', ''); hidden++; }
+    }
+    const h2 = sec.querySelector('h2'); let more = h2?.querySelector('.more');
+    if (hidden && h2) { if (!more) { more = document.createElement('span'); more.className = 'more'; h2.append(more); } more.textContent = `+${hidden} more`; } else more?.remove();
+  }
+}
+
+let S = null;
+function render() {
+  if (!S) return;
+  S.h = health(S);
+  for (const f of [header, strip, attention, activity, tasks, queueTable, containers, builds, gpuPanel, storagePanel, cpuNetPanel, sysHealth, sessions, breakdown, reportCard, chat, tape]) {
+    try { f(S); } catch (e) { console.error(f.name, e); }
+  }
+  requestAnimationFrame(fitRows);
+}
+$('filter').addEventListener('input', () => S && tape(S));
+
+async function openLog(id) {
+  $('drawer').classList.add('open'); $('dtitle').textContent = id; $('dlog').textContent = 'loading…';
+  try {
+    const r = await (await fetch('api/log?n=400&job=' + encodeURIComponent(id))).json();
+    $('dtitle').textContent = r.job ? `${r.job.id} · ${r.job.state} · ${r.job.agent} for ${r.job.by} · ${r.job.cmd}` : id;
+    $('dlog').textContent = r.lines ? r.lines.join('\n') : r.error; $('dlog').scrollTop = 1e9;
+  } catch (e) { $('dlog').textContent = String(e); }
+}
+$('dclose').onclick = () => $('drawer').classList.remove('open');
+document.addEventListener('keydown', e => { if (e.key === 'Escape') $('drawer').classList.remove('open'); });
+$('who').value = localStorage.getItem('cockpit-name') || '';
+$('chatform').addEventListener('submit', async e => { e.preventDefault(); const text = $('say').value.trim(); if (text && await sendChat({ text })) $('say').value = ''; });
+
+const root = document.documentElement;
+root.classList.add('fit'); fit();
+function tvMode(on) { root.classList.toggle('tv', on); $('tvbtn').classList.toggle('on', on); fit(); fitRows(); }
+$('tvbtn').onclick = () => { const on = !root.classList.contains('tv'); tvMode(on); history.replaceState(null, '', on ? '?tv' : location.pathname); };
+addEventListener('resize', () => { fit(); fitRows(); });
+if (new URLSearchParams(location.search).has('tv')) tvMode(true);
+let idleTimer;  // TV mode hides the pointer only after 3 s without movement
+addEventListener('mousemove', () => { root.classList.remove('idle'); clearTimeout(idleTimer); idleTimer = setTimeout(() => root.classList.add('idle'), 3000); });
+const STYLES = ['terminal', 'daylight', 'control', 'contrast', 'amber'];
+function setStyle(name) { if (!STYLES.includes(name)) name = 'terminal'; for (const x of STYLES) root.classList.toggle('st-' + x, x === name); $('style').value = name; localStorage.setItem('cockpit-style', name); render(); }
+const qs = new URLSearchParams(location.search);
+$('style').onchange = () => setStyle($('style').value);
+setStyle(qs.get('style') || (qs.has('light') ? 'daylight' : null) || localStorage.getItem('cockpit-style') || 'terminal');
+
+function connect() {
+  const es = new EventSource('api/stream');
+  es.onmessage = ev => { S = JSON.parse(ev.data); $('conn').textContent = '● Live'; $('conn').className = 'ok'; render(); };
+  es.onerror = () => { $('conn').textContent = '▲ Reconnecting'; $('conn').className = 'warn'; };
+}
+fetch('api/state').then(r => r.json()).then(d => { S = d; render(); }).catch(() => {});
+if (qs.has('static')) { $('conn').textContent = 'Snapshot'; } else connect();
+setInterval(() => { if (S) $('clock').textContent = new Date().toTimeString().slice(0, 8); }, 1000);
+</script>
+</body>
+</html>

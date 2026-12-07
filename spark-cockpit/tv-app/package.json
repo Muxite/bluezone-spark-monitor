@@ -1,0 +1,15 @@
+{
+  "name": "spark-cockpit-tv",
+  "version": "1.0.0",
+  "description": "Desktop and kiosk windows for the Spark cockpit TV page",
+  "main": "main.js",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "shot": "electron . --shot=tv.png --size=2560x1440"
+  },
+  "devDependencies": {
+    "electron": "^39.8.10"
+  }
+}
